@@ -34,6 +34,14 @@ class SuggestionTest(unittest.TestCase):
     def test_none(self):
         self.assertIsNone(pick_suggestion([{"id": ID1}], {ID1}))
 
+    def test_skips_too_long(self):
+        entries = [
+            {"id": ID1, "title": "long", "duration": 3600},
+            {"id": ID2, "title": "ok", "duration": 200},
+        ]
+        picked = pick_suggestion(entries, set(), max_duration_seconds=1200)
+        self.assertEqual(picked["title"], "ok")
+
 
 if __name__ == "__main__":
     unittest.main()

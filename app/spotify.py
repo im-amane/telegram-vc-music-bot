@@ -187,7 +187,7 @@ class Spotify:
     async def playlist_tracks(self, spotify_id: str, requested_by: str = "") -> tuple[str, list[Track]]:
         data = await self._get(
             f"/playlists/{spotify_id}",
-            {"fields": "name,tracks.items(track(name,artists,duration_ms,is_local,external_urls))"},
+            {"fields": "name,tracks.items(track(name,artists,duration_ms,is_local,external_urls,album(images)))"},
         )
         name = str(data.get("name") or "Spotify Playlist")
         items = ((data.get("tracks") or {}).get("items")) or []

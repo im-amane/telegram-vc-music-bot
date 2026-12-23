@@ -3,7 +3,7 @@ from collections import deque
 from unittest.mock import AsyncMock
 
 from app.lyrics import clean_query
-from app.player import Player
+from app.player import Player, voteskip_threshold
 from app.youtube import Track, parse_seek
 
 
@@ -18,6 +18,22 @@ class ParseSeekTest(unittest.TestCase):
         self.assertEqual(parse_seek("1:30"), 90)
         self.assertEqual(parse_seek("1:02:03"), 3723)
         self.assertIsNone(parse_seek("abc"))
+        self.assertIsNone(parse_seek("1:90"))
+        self.assertIsNone(parse_seek("-30"))
+        self.assertIsNone(parse_seek(""))
+        self.assertIsNone(parse_seek("1:2:3:4"))
+        self.assertEqual(parse_seek("0"), 0)
+
+
+class VoteskipThresholdTest(unittest.TestCase):
+    def test_lone_listener_can_skip(self):
+        self.assertEqual(voteskip_threshold(1), 1)
+
+    def test_half_rounded_up(self):
+        self.assertEqual(voteskip_threshold(2), 1)
+        self.assertEqual(voteskip_threshold(3), 2)
+        self.assertEqual(voteskip_threshold(5), 3)
+        self.assertEqual(voteskip_threshold(0), 1)
 
 
 class LyricsCleanTest(unittest.TestCase):

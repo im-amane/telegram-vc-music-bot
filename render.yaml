@@ -21,3 +21,7 @@ services:
         sync: false
       - key: MAX_DURATION_SECONDS
         value: "1200"
+      # Optional: YouTube block ho to Secret File cookies.txt ka path
+      # (README "YouTube block ho jaye to" dekho), warna khaali chhodo
+      - key: YTDLP_COOKIES_FILE
+        sync: false

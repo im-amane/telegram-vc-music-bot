@@ -16,8 +16,13 @@ from pyrogram import Client
 
 
 async def main() -> None:
-    api_id = int(input("API_ID: ").strip())
+    api_id_raw = input("API_ID: ").strip()
+    if not api_id_raw.isdigit():
+        raise SystemExit("API_ID numeric hona chahiye (my.telegram.org wala number).")
+    api_id = int(api_id_raw)
     api_hash = input("API_HASH: ").strip()
+    if not api_hash:
+        raise SystemExit("API_HASH khaali hai (my.telegram.org se copy karo).")
     print("\nAssistant wale (dusre) Telegram account se login hoga.")
     print("Phone number, OTP aur 2FA password manga jayega.\n")
     async with Client(

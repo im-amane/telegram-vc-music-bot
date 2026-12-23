@@ -21,6 +21,15 @@ class PlayerError(Exception):
     """User-friendly playback failure."""
 
 
+def voteskip_threshold(listeners: int) -> int:
+    """Votes needed to skip: half the listeners (rounded up), at least 1.
+
+    A lone listener must be able to skip alone — a minimum of 2 would
+    make vote-skip impossible in a 1-listener voice chat.
+    """
+    return max(1, (max(1, listeners) + 1) // 2)
+
+
 class Player:
     """Per-chat queue + voice-chat playback state."""
 
@@ -131,7 +140,8 @@ class Player:
                 "aur voice chat chalu hai, ye check karke dobara try karo."
             ) from exc
         self.current[chat_id] = fresh
-        self.votes[chat_id].clear()
+        if announce:  # seek (announce=False) par purane votes bane rahein
+            self.votes[chat_id].clear()
         if announce:  # seek par dobara count nahi
             self.played_count += 1
             self.served_chats.add(chat_id)
@@ -161,13 +171,16 @@ class Player:
             [InlineKeyboardButton("🗳️ Vote Skip", callback_data="ctl:voteskip")],
             ]
         )
-        try:
-            if track.thumbnail:
+        if track.thumbnail:
+            try:
                 await self.bot.send_photo(
                     chat_id, photo=track.thumbnail, caption=text, reply_markup=buttons
                 )
-            else:
-                await self.bot.send_message(chat_id, text, reply_markup=buttons)
+                return
+            except Exception:  # noqa: BLE001
+                log.exception("announce photo failed in %s, text bhej raha hoon", chat_id)
+        try:
+            await self.bot.send_message(chat_id, text, reply_markup=buttons)
         except Exception:  # noqa: BLE001
             log.exception("announce failed in %s", chat_id)
 

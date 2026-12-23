@@ -19,7 +19,7 @@ from pytgcalls.types import StreamEnded
 
 from .config import Config
 from .lyrics import LyricsError, fetch_lyrics
-from .player import Player, PlayerError
+from .player import Player, PlayerError, voteskip_threshold
 from .spotify import Spotify, SpotifyError, parse_spotify
 from .youtube import TrackError, YouTube, format_duration, parse_seek
 
@@ -40,6 +40,7 @@ player: Player
 youtube = YouTube(config.max_duration_seconds, config.cookies_file)
 spotify = Spotify(config.spotify_client_id, config.spotify_client_secret)
 assistant_username: str | None = None
+assistant_id: int | None = None
 
 HELP_TEXT = (
     "🎵 <b>Voice Chat Music Bot</b>\n\n"
@@ -47,11 +48,12 @@ HELP_TEXT = (
     "<b>/spotify</b> &lt;song&gt; — Spotify par search, button se choose karo\n"
     "Spotify <b>track / album / playlist / artist</b> link bhi /play se chalta hai\n"
     "<b>/vplay</b> &lt;song&gt; — MP4 video voice chat mein chalao\n"
-    "<b>/download</b> &lt;song&gt; — MP3 download karke chat mein bhejo\n"
+    "<b>/download</b> &lt;song&gt; — MP3 download karke chat mein bhejo (/song, /mp3 bhi)\n"
     "<b>/autoplay</b> on/off — queue khatam ho to suggestion bajao (admin)\n"
     "<b>/queue</b> — abhi kya baj raha hai aur queue\n"
-    "<b>/loop</b> track/queue/off • <b>/seek</b> 1:30 • <b>/shuffle</b>\n"
-    "<b>/lyrics</b> — bol • <b>/search</b> — YouTube results • <b>/trending</b>\n"
+    "<b>/loop</b> track/queue/off • <b>/seek</b> 1:30 • <b>/shuffle</b> (admin)\n"
+    "<b>/remove</b> 3 • <b>/clearqueue</b> — queue se hatao/saaf karo (admin)\n"
+    "<b>/lyrics</b> [song] — bol • <b>/search</b> &lt;song&gt; • <b>/trending</b>\n"
     "<b>/voteskip</b> — vote se skip • <b>/history</b> • <b>/stats</b>\n"
     "<b>/pause</b> • <b>/resume</b> • <b>/skip</b> • <b>/stop</b> — controls (admin)\n"
     "<b>/volume</b> 0-200 — awaaz set karo (admin)\n"
@@ -73,8 +75,8 @@ async def ensure_assistant_in_chat(message: Message) -> None:
     """Assistant (user account) must be a group member to join the VC."""
     chat = message.chat
     try:
-        me = await assistant.get_me()
-        await assistant.get_chat_member(chat.id, me.id)
+        me_id = assistant_id or (await assistant.get_me()).id
+        await assistant.get_chat_member(chat.id, me_id)
         return
     except UserNotParticipant:
         pass
@@ -554,7 +556,7 @@ async def voteskip_needed(chat_id: int) -> int:
     except Exception:  # noqa: BLE001
         count = 0
     listeners = max(1, count - 1)  # assistant ko chhod kar
-    return max(2, (listeners + 1) // 2)
+    return voteskip_threshold(listeners)
 
 
 async def voteskip_handler(_: Client, message: Message) -> None:
@@ -738,7 +740,7 @@ def register_handlers() -> None:
 
 
 async def main() -> None:
-    global assistant_username, bot, assistant, calls, player
+    global assistant_username, assistant_id, bot, assistant, calls, player
     bot = Client("music-bot", api_id=config.api_id, api_hash=config.api_hash,
                  bot_token=config.bot_token, in_memory=True)
     assistant = Client("music-assistant", api_id=config.api_id,
@@ -752,12 +754,17 @@ async def main() -> None:
     await calls.start()  # starts the assistant client too
     me = await assistant.get_me()
     assistant_username = me.username
+    assistant_id = me.id
     bot_me = await bot.get_me()
     log.info("bot @%s | assistant @%s", bot_me.username, assistant_username)
     try:
         await idle()
     finally:
         await runner.cleanup()
+        try:
+            await calls.stop()  # assistant client bhi band hota hai
+        except Exception:  # noqa: BLE001
+            log.exception("calls stop failed")
         await bot.stop()
 
 

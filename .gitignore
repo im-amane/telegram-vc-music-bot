@@ -1,6 +1,11 @@
 .env
+.env.*
+!.env.example
 __pycache__/
 *.pyc
 .venv/
 cookies.txt
 *.session
+*.mp3
+downloads/
+*.log

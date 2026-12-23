@@ -35,7 +35,7 @@ async def fetch_lyrics(query: str) -> tuple[str, str]:
             if resp.status != 200:
                 raise LyricsError("Lyrics service abhi jawab nahi de raha.")
             results = await resp.json()
-    for item in results or []:
+    for item in results if isinstance(results, list) else []:
         lyrics = (item.get("plainLyrics") or "").strip()
         if lyrics:
             name = item.get("trackName") or cleaned

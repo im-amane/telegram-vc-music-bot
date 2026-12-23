@@ -66,23 +66,27 @@ def split_formats(info: dict) -> tuple[str, str]:
 
 
 def parse_seek(text: str) -> int | None:
+    """Parse "90", "1:30" or "1:02:03" into seconds; None if invalid."""
     parts = text.strip().split(":")
-    try:
-        numbers = [int(p) for p in parts]
-    except ValueError:
+    if not 1 <= len(parts) <= 3 or any(not p.isdigit() for p in parts):
         return None
-    if len(numbers) == 1:
-        return numbers[0]
-    if len(numbers) == 2:
-        return numbers[0] * 60 + numbers[1]
-    if len(numbers) == 3:
-        return numbers[0] * 3600 + numbers[1] * 60 + numbers[2]
-    return None
+    numbers = [int(p) for p in parts]
+    # Minutes/seconds components must be < 60 ("1:90" is not a time).
+    if any(n >= 60 for n in numbers[1:]):
+        return None
+    seconds = 0
+    for n in numbers:
+        seconds = seconds * 60 + n
+    return seconds
 
 
 
-def pick_suggestion(entries: list[dict], exclude_ids: set[str]) -> dict | None:
-    """First search entry that is not already played / queued."""
+def pick_suggestion(
+    entries: list[dict],
+    exclude_ids: set[str],
+    max_duration_seconds: int | None = None,
+) -> dict | None:
+    """First search entry that is not already played / queued / too long."""
     for entry in entries or []:
         if not entry:
             continue
@@ -90,6 +94,13 @@ def pick_suggestion(entries: list[dict], exclude_ids: set[str]) -> dict | None:
         if not VIDEO_ID_RE.match(video_id) or video_id in exclude_ids:
             continue
         if entry.get("is_live"):
+            continue
+        duration = entry.get("duration")
+        if (
+            max_duration_seconds
+            and duration
+            and duration > max_duration_seconds
+        ):
             continue
         return entry
     return None
@@ -258,12 +269,14 @@ class YouTube:
                 info = ydl.extract_info(f"ytsearch10:{query}", download=False)
         except DownloadError:
             return None
-        entry = pick_suggestion((info or {}).get("entries") or [], exclude_ids)
+        entry = pick_suggestion(
+            (info or {}).get("entries") or [],
+            exclude_ids,
+            max_duration_seconds=self.max_duration_seconds,
+        )
         if not entry:
             return None
         duration = entry.get("duration")
-        if duration and duration > self.max_duration_seconds:
-            return None
         return Track(
             video_id=str(entry.get("id")),
             title=str(entry.get("title") or "Suggested song")[:200],

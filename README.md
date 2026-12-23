@@ -24,6 +24,33 @@ Group voice chat mein gaana bajane wala professional music bot.
   (public group) ya saaf message deta hai ki kise add karna hai
 - Stream URL play hone se just pehle fresh resolve hota hai (expiry problem nahi)
 
+## Commands (poori list)
+
+| Command | Kaam | Kaun |
+|---|---|---|
+| `/start`, `/help` | Help message | sab |
+| `/ping` | Bot online hai ya nahi | sab |
+| `/play <song / YouTube / Spotify link>` | Voice chat mein bajao ya queue mein daalo | sab (group) |
+| `/vplay <song>` | MP4 video voice chat mein | sab (group) |
+| `/spotify <song / link>` (`/splay` bhi) | Spotify search buttons ke saath / link play | sab (group) |
+| `/download <song>` (`/song`, `/mp3` bhi) | MP3 download karke chat mein bhejo | sab |
+| `/search <song>` | YouTube results, button se choose karo | sab (group) |
+| `/trending` | Trending gaane, button se choose karo | sab (group) |
+| `/queue` | Ab baj raha hai + queue | sab (group) |
+| `/lyrics [song]` | Bol (bina naam ke = ab baj raha gaana) | sab |
+| `/voteskip` | Vote se skip (aadhe listeners ke vote) | sab (group) |
+| `/history` | Haal mein baje gaane | sab (group) |
+| `/stats` | Bot ke aankde | sab |
+| `/pause`, `/resume`, `/skip`, `/stop` | Playback controls | admin / owner |
+| `/volume 0-200` | Awaaz set karo | admin / owner |
+| `/loop track\|queue\|off` | Loop mode | admin / owner |
+| `/seek 1:30` | Gaane mein aage-peeche jao | admin / owner |
+| `/shuffle`, `/remove 3`, `/clearqueue` | Queue badlo | admin / owner |
+| `/autoplay on\|off` | Queue khatam ho to suggestion bajao | admin / owner |
+
+Now-playing message par Pause / Resume / Skip / Stop / Vote Skip buttons bhi
+hain (Vote Skip sabke liye, baaki admin only).
+
 ## ⚠️ Do cheezein pehle samajh lo
 
 ### 1. Ek "assistant" account chahiye
@@ -59,6 +86,35 @@ app banao → `API_ID` aur `API_HASH` copy karo.
 ### 2. Bot banao
 [@BotFather](https://t.me/BotFather) → `/newbot` → token copy karo.
 Phir `/setprivacy` → apna bot → **Disable** (group commands ke liye).
+Chaaho to `/setcommands` → apna bot → ye list paste kar do, taaki Telegram
+command menu mein saare commands dikhein:
+
+```
+play - Voice chat mein gaana bajao
+vplay - Video voice chat mein chalao
+spotify - Spotify par search karo
+download - MP3 download karo
+search - YouTube par search karo
+trending - Trending gaane
+queue - Ab baj raha hai aur queue
+lyrics - Gaane ke bol
+voteskip - Vote se skip
+history - Haal mein baje gaane
+stats - Bot ke aankde
+pause - Pause karo (admin)
+resume - Resume karo (admin)
+skip - Skip karo (admin)
+stop - Band karo (admin)
+volume - Awaaz 0-200 (admin)
+loop - Loop track/queue/off (admin)
+seek - Seek 1:30 (admin)
+shuffle - Queue shuffle (admin)
+remove - Queue se hatao (admin)
+clearqueue - Queue saaf karo (admin)
+autoplay - Autoplay on/off (admin)
+ping - Bot check
+help - Help
+```
 
 ### 3. Assistant session banao (apne computer par)
 ```bash
@@ -110,6 +166,7 @@ artist top-tracks ke liye free Spotify app chahiye:
 | `BOT_TOKEN` | ✅ | BotFather token |
 | `SESSION_STRING` | ✅ | Assistant account session (secret!) |
 | `OWNER_ID` | ❌ | Tumhari numeric ID — bina admin hue controls |
+| `PORT` | ❌ | Health server port, default `10000` (Render khud set karta hai) |
 | `MAX_DURATION_SECONDS` | ❌ | Default `1200` (20 min) |
 | `YTDLP_COOKIES_FILE` | ❌ | YouTube block ho to cookies.txt ka path |
 | `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | ❌ | Spotify search/playlist ke liye |
@@ -124,7 +181,8 @@ karke redeploy karo.
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt   # ffmpeg system par chahiye
-cp .env.example .env              # values bharo, phir export karke chalao
+cp .env.example .env              # values bharo
+set -a && source .env && set +a   # env vars load karo
 python -m app.main
 ```
 Tests: `python -m unittest discover -s tests`
@@ -136,10 +194,26 @@ app/
   player.py    per-chat queue aur voice-chat playback
   youtube.py   yt-dlp se song resolve + stream URL
   spotify.py   Spotify search, track/album/playlist/artist
-  config.py    environment variables
+  lyrics.py    LRCLIB se lyrics (free, no API key)
+  config.py    environment variables (validation ke saath)
+tests/         unit tests (python -m unittest discover -s tests)
 generate_session.py   assistant session banane ke liye
 Dockerfile / render.yaml   one-click free deploy
+.env.example   saare env vars, comments ke saath
 ```
+
+## Troubleshooting
+
+| Problem | Wajah / fix |
+|---|---|
+| Bot jawab hi nahi de raha | Free service so gayi hai — browser mein `https://<service>.onrender.com/health` kholo, ~1 minute ruko |
+| "Voice chat chalu nahi hai" | Group mein pehle voice chat start karo, phir `/play` |
+| "Assistant group mein nahi hai" | Assistant account ko group mein add karo (public group mein bot khud join karne ki koshish karta hai) |
+| Gaana baj raha hai par awaaz nahi | Assistant voice chat mein mute to nahi? `/volume 100` try karo, phir `/skip` karke dobara `/play` |
+| "YouTube ne server ko block kiya" | Neeche wala cookies step follow karo, ya kuch der baad try karo |
+| Spotify search/playlist nahi chal raha | `SPOTIFY_CLIENT_ID` + `SPOTIFY_CLIENT_SECRET` dono set karo (upar Spotify setup) |
+| Controls "sirf admins" bol rahe hain | Ya group admin bano, ya apni numeric ID `OWNER_ID` mein daalo |
+| Deploy par config error | Logs mein env var ka naam likha aayega — `.env.example` se match karke value check karo |
 
 Sirf wahi content play/share karo jiske rights tumhare paas hain ya jo
 personal use ke liye allowed hai. Copyright rules aur Telegram/YouTube
