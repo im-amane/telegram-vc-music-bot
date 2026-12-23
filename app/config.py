@@ -36,6 +36,7 @@ class Config:
     cookies_file: str | None
     spotify_client_id: str | None
     spotify_client_secret: str | None
+    library_file: str | None = None  # playlists/favourites JSON (optional)
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -71,4 +72,5 @@ class Config:
             cookies_file=os.getenv("YTDLP_COOKIES_FILE", "").strip() or None,
             spotify_client_id=spotify_id,
             spotify_client_secret=spotify_secret,
+            library_file=os.getenv("LIBRARY_FILE", "").strip() or None,
         )

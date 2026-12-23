@@ -27,6 +27,8 @@ class Track:
     audio_url: str = ""  # separate audio stream for video playback
     http_headers: dict = field(default_factory=dict)
     requested_by: str = ""
+    requested_by_id: int = 0  # Telegram user id, rankings/fair-queue ke liye
+    queue_id: int = 0  # player queue mein dalte waqt deta hai (upvotes)
     kind: str = "audio"  # audio | video
     thumbnail: str = ""
 

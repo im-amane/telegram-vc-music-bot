@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
+import random
 import tempfile
 import time
 from dataclasses import replace
@@ -12,16 +13,38 @@ from aiohttp import web
 from pyrogram import Client, filters, idle
 from pyrogram.enums import ChatMemberStatus, ChatType, ParseMode
 from pyrogram.errors import UserNotParticipant
-from pyrogram.handlers import CallbackQueryHandler, MessageHandler
-from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from pyrogram.handlers import CallbackQueryHandler, InlineQueryHandler, MessageHandler
+from pyrogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    InlineQuery,
+    InlineQueryResultArticle,
+    InputTextMessageContent,
+    Message,
+)
 from pytgcalls import PyTgCalls, filters as call_filters
 from pytgcalls.types import StreamEnded
 
 from .config import Config
+from .effects import PRESETS, effect_label, normalize_effect, parse_speed
+from .library import Library, LibraryError
 from .lyrics import LyricsError, fetch_lyrics
 from .player import Player, PlayerError, voteskip_threshold
+from .radio import STATION_TRACKS, get_station
 from .spotify import Spotify, SpotifyError, parse_spotify
-from .youtube import TrackError, YouTube, format_duration, parse_seek
+from .ui import (
+    effect_keyboard,
+    favourites_keyboard,
+    help_keyboard,
+    help_text,
+    playlist_keyboard,
+    queue_keyboard,
+    radio_keyboard,
+    sleep_keyboard,
+    speed_keyboard,
+)
+from .youtube import Track, TrackError, YouTube, format_duration, parse_seek
 
 logging.basicConfig(
     level=logging.INFO,
@@ -39,36 +62,41 @@ calls: PyTgCalls
 player: Player
 youtube = YouTube(config.max_duration_seconds, config.cookies_file)
 spotify = Spotify(config.spotify_client_id, config.spotify_client_secret)
+library = Library(config.library_file)
 assistant_username: str | None = None
 assistant_id: int | None = None
 
-HELP_TEXT = (
-    "🎵 <b>Voice Chat Music Bot</b>\n\n"
-    "<b>/play</b> &lt;song ya Spotify link&gt; — voice chat mein bajao / queue mein daalo\n"
-    "<b>/spotify</b> &lt;song&gt; — Spotify par search, button se choose karo\n"
-    "Spotify <b>track / album / playlist / artist</b> link bhi /play se chalta hai\n"
-    "<b>/vplay</b> &lt;song&gt; — MP4 video voice chat mein chalao\n"
-    "<b>/download</b> &lt;song&gt; — MP3 download karke chat mein bhejo (/song, /mp3 bhi)\n"
-    "<b>/autoplay</b> on/off — queue khatam ho to suggestion bajao (admin)\n"
-    "<b>/queue</b> — abhi kya baj raha hai aur queue\n"
-    "<b>/loop</b> track/queue/off • <b>/seek</b> 1:30 • <b>/shuffle</b> (admin)\n"
-    "<b>/remove</b> 3 • <b>/clearqueue</b> — queue se hatao/saaf karo (admin)\n"
-    "<b>/lyrics</b> [song] — bol • <b>/search</b> &lt;song&gt; • <b>/trending</b>\n"
-    "<b>/voteskip</b> — vote se skip • <b>/history</b> • <b>/stats</b>\n"
-    "<b>/pause</b> • <b>/resume</b> • <b>/skip</b> • <b>/stop</b> — controls (admin)\n"
-    "<b>/volume</b> 0-200 — awaaz set karo (admin)\n"
-    "<b>/ping</b> — bot check\n\n"
-    "Pehle group mein <b>voice chat start</b> karo, phir /play karo.\n"
-    "Example: <code>/play Kesariya Arijit Singh</code>"
-)
+HELP_TEXT = help_text("home")  # grouped menu, app/ui.py
 
 
 async def start_handler(_: Client, message: Message) -> None:
-    await message.reply_text(HELP_TEXT, parse_mode=ParseMode.HTML)
+    await message.reply_text(
+        HELP_TEXT, parse_mode=ParseMode.HTML, reply_markup=help_keyboard("home")
+    )
 
 
 async def ping_handler(_: Client, message: Message) -> None:
     await message.reply_text("🏓 Pong! Bot aur assistant dono online hain.")
+
+
+async def _is_admin_user(message: Message, user) -> bool:
+    original_user = message.from_user
+    message.from_user = user
+    try:
+        return await is_admin(message)
+    finally:
+        message.from_user = original_user
+
+
+def _with_requester(track: Track, user) -> Track:
+    """Stamp who asked for a track (rankings + fair queue ke liye)."""
+    if user is None:
+        return track
+    return replace(
+        track,
+        requested_by=track.requested_by or (user.first_name or ""),
+        requested_by_id=user.id,
+    )
 
 
 async def ensure_assistant_in_chat(message: Message) -> None:
@@ -106,7 +134,10 @@ async def play_handler(_: Client, message: Message) -> None:
         if ref:
             await _play_spotify_ref(message, status, ref, requester)
             return
-        track = await asyncio.to_thread(youtube.resolve, query, requester)
+        track = _with_requester(
+            await asyncio.to_thread(youtube.resolve, query, requester),
+            message.from_user,
+        )
         position = await player.play_or_queue(message.chat.id, track)
     except (TrackError, PlayerError, SpotifyError) as exc:
         await status.edit_text(f"⚠️ {exc}")
@@ -128,6 +159,7 @@ async def play_handler(_: Client, message: Message) -> None:
 
 async def _play_spotify_ref(message: Message, status: Message, ref, requester: str, kind: str = "audio") -> None:
     name, tracks = await spotify.resolve_ref(ref, requester)
+    tracks = [_with_requester(t, message.from_user) for t in tracks]
     if kind != "audio":
         tracks = [replace(t, kind=kind) for t in tracks]
     if len(tracks) == 1:
@@ -203,7 +235,9 @@ async def spotify_callback_handler(_: Client, query: CallbackQuery) -> None:
     status = await message.reply_text("🟢 Spotify track la raha hoon…")
     try:
         await ensure_assistant_in_chat(message)
-        track = await spotify.track(spotify_id, requester)
+        track = _with_requester(
+            await spotify.track(spotify_id, requester), query.from_user
+        )
         position = await player.play_or_queue(message.chat.id, track)
     except (TrackError, PlayerError, SpotifyError) as exc:
         await status.edit_text(f"⚠️ {exc}")
@@ -238,7 +272,10 @@ async def vplay_handler(_: Client, message: Message) -> None:
         if ref:
             await _play_spotify_ref(message, status, ref, requester, kind="video")
             return
-        track = await asyncio.to_thread(youtube.resolve, query, requester, "video")
+        track = _with_requester(
+            await asyncio.to_thread(youtube.resolve, query, requester, "video"),
+            message.from_user,
+        )
         position = await player.play_or_queue(message.chat.id, track)
     except (TrackError, PlayerError, SpotifyError) as exc:
         await status.edit_text(f"⚠️ {exc}")
@@ -358,6 +395,68 @@ async def control_callback_handler(_: Client, query: CallbackQuery) -> None:
         if skipped:
             await message.reply_text("⏭️ Vote se skip ho gaya!")
         return
+    if action == "fav":
+        current = player.current.get(message.chat.id)
+        if not current:
+            await query.answer("Kuch baj nahi raha.")
+            return
+        try:
+            added = library.add_favourite(query.from_user.id, current)
+        except LibraryError as exc:
+            await query.answer(f"⚠️ {exc}", show_alert=True)
+            return
+        await query.answer(
+            "❤️ Favourites mein add ho gaya! /fav play se bajao."
+            if added
+            else "❤️ Ye pehle se tumhare favourites mein hai."
+        )
+        return
+    if action == "queue":
+        await query.answer()
+        await message.reply_text(
+            queue_text(message.chat.id),
+            parse_mode=ParseMode.HTML,
+            reply_markup=queue_keyboard(list(player.queues[message.chat.id])),
+        )
+        return
+    if action in ("effectmenu", "radiomenu", "sleepmenu"):
+        await query.answer()
+        if action == "effectmenu":
+            await message.reply_text(
+                f"🎚️ <b>Effect</b> — abhi {effect_label(player.effect[message.chat.id])}"
+                " • Admin chune 👇",
+                parse_mode=ParseMode.HTML,
+                reply_markup=effect_keyboard(player.effect[message.chat.id]),
+            )
+        elif action == "radiomenu":
+            await message.reply_text(
+                "📻 <b>Radio / Mood</b> — station chuno 👇",
+                parse_mode=ParseMode.HTML,
+                reply_markup=radio_keyboard(),
+            )
+        else:
+            await message.reply_text(
+                "😴 <b>Sleep timer</b> — Admin chune 👇",
+                parse_mode=ParseMode.HTML,
+                reply_markup=sleep_keyboard(),
+            )
+        return
+    if action == "lyrics":
+        current = player.current.get(message.chat.id)
+        if not current:
+            await query.answer("Kuch baj nahi raha.")
+            return
+        await query.answer("📝 Lyrics la raha hoon…")
+        try:
+            title, lyrics = await fetch_lyrics(current.title)
+        except LyricsError as exc:
+            await message.reply_text(f"⚠️ {exc}")
+            return
+        await message.reply_text(
+            f"📝 <b>{html.escape(title)}</b>\n\n{html.escape(lyrics[:3500])}",
+            parse_mode=ParseMode.HTML,
+        )
+        return
     # Admin check ke liye ek nakli message jaisa object chahiye: from_user badlo.
     original_user = message.from_user
     message.from_user = query.from_user
@@ -382,6 +481,11 @@ async def control_callback_handler(_: Client, query: CallbackQuery) -> None:
             else:
                 nxt = await player.skip(chat_id)
                 await query.answer("⏭️ Skip ho gaya." if nxt else "⏭️ Skip — queue khaali.")
+        elif action == "loop":
+            order = ["off", "track", "queue"]
+            mode = order[(order.index(player.loop_mode[chat_id]) + 1) % 3]
+            player.set_loop(chat_id, mode)
+            await query.answer(f"🔁 Loop: {mode}")
         elif action == "stop":
             await player.stop(chat_id)
             await query.answer("⏹️ Band kar diya, autoplay bhi off.")
@@ -535,7 +639,10 @@ async def youtube_callback_handler(_: Client, query: CallbackQuery) -> None:
     status = await message.reply_text("🔎 Song la raha hoon…")
     try:
         await ensure_assistant_in_chat(message)
-        track = await asyncio.to_thread(youtube.resolve, video_id, requester)
+        track = _with_requester(
+            await asyncio.to_thread(youtube.resolve, video_id, requester),
+            query.from_user,
+        )
         position = await player.play_or_queue(message.chat.id, track)
     except (TrackError, PlayerError) as exc:
         await status.edit_text(f"⚠️ {exc}")
@@ -594,26 +701,744 @@ async def stats_handler(_: Client, message: Message) -> None:
     )
 
 
-async def queue_handler(_: Client, message: Message) -> None:
-    chat_id = message.chat.id
+def queue_text(chat_id: int) -> str:
     current = player.current.get(chat_id)
     if not current:
-        await message.reply_text("Abhi kuch nahi baj raha. /play karke shuru karo.")
-        return
+        return "Abhi kuch nahi baj raha. /play karke shuru karo."
     lines = [
         "▶️ <b>Ab baj raha hai</b>",
         f"🎵 {html.escape(current.title)} ({format_duration(current.duration)})",
     ]
+    if player.effect[chat_id] != "off" or player.speed[chat_id] != 1.0:
+        lines.append(
+            f"🎚️ {effect_label(player.effect[chat_id])} • speed {player.speed[chat_id]:g}x"
+        )
+    remaining = player.sleep_remaining(chat_id)
+    if remaining:
+        lines.append(f"😴 Sleep timer: ~{max(1, round(remaining / 60))} minute baaki")
     upcoming = list(player.queues[chat_id])
     if upcoming:
-        lines.append("\n📋 <b>Queue</b>")
-        lines += [
-            f"{i}. {html.escape(t.title)} ({format_duration(t.duration)})"
-            for i, t in enumerate(upcoming[:10], 1)
-        ]
+        lines.append("\n📋 <b>Queue</b> — ⬆️ button se gaana upar lao")
+        for i, t in enumerate(upcoming[:10], 1):
+            votes = player.votes_for(chat_id, t)
+            line = f"{i}. {html.escape(t.title)} ({format_duration(t.duration)})"
+            if votes:
+                line += f" ⬆️{votes}"
+            if t.requested_by:
+                line += f" — {html.escape(t.requested_by)}"
+            lines.append(line)
         if len(upcoming) > 10:
             lines.append(f"…aur {len(upcoming) - 10} gaane")
+    return "\n".join(lines)
+
+
+async def queue_handler(_: Client, message: Message) -> None:
+    chat_id = message.chat.id
+    await message.reply_text(
+        queue_text(chat_id),
+        parse_mode=ParseMode.HTML,
+        reply_markup=queue_keyboard(list(player.queues[chat_id])),
+    )
+
+
+async def _play_saved(message: Message, user, saved_tracks) -> int:
+    await ensure_assistant_in_chat(message)
+    tracks = [t.to_track(user.first_name or "", user.id) for t in saved_tracks]
+    return await player.play_many(message.chat.id, tracks)
+
+
+async def _play_station(message: Message, user, station) -> int:
+    _, _label, query = station
+    await ensure_assistant_in_chat(message)
+    tracks = await asyncio.to_thread(youtube.search_many, query, STATION_TRACKS + 5)
+    tracks = [
+        t for t in tracks
+        if not t.duration or t.duration <= config.max_duration_seconds
+    ][:STATION_TRACKS]
+    if not tracks:
+        raise TrackError("Station ke gaane nahi mile. Dobara try karo.")
+    random.shuffle(tracks)
+    return await player.play_many(
+        message.chat.id, [_with_requester(t, user) for t in tracks]
+    )
+
+
+PLAYLIST_HELP = (
+    "🎧 <b>Apni Playlists</b>\n"
+    "<code>/playlist save &lt;naam&gt;</code> — ab + queue save\n"
+    "<code>/playlist add &lt;naam&gt; | &lt;song&gt;</code> — gaana jodo\n"
+    "<code>/playlist list|show|load|delete &lt;naam&gt;</code>"
+)
+
+
+async def playlist_handler(_: Client, message: Message) -> None:
+    user = message.from_user
+    if not user:
+        return
+    args = message.command[1:]
+    sub = args[0].lower() if args else "list"
+    rest = " ".join(args[1:]).strip()
+    chat_id = message.chat.id
+    try:
+        if sub in ("list", "ls"):
+            mine = library.list_playlists(user.id)
+            if not mine:
+                await message.reply_text(
+                    "Tumhari koi playlist nahi hai.\n" + PLAYLIST_HELP,
+                    parse_mode=ParseMode.HTML,
+                )
+                return
+            lines = ["🎧 <b>Tumhari Playlists</b>", ""]
+            lines += [
+                f"• <b>{html.escape(name)}</b> — {count} gaane"
+                for name, count in mine
+            ]
+            lines.append("\n▶️ button dabao ya <code>/playlist load &lt;naam&gt;</code>")
+            await message.reply_text(
+                "\n".join(lines),
+                parse_mode=ParseMode.HTML,
+                reply_markup=playlist_keyboard([name for name, _ in mine]),
+            )
+        elif sub == "save":
+            tracks = []
+            if player.current.get(chat_id):
+                tracks.append(player.current[chat_id])
+            tracks += list(player.queues[chat_id])
+            if not tracks:
+                await message.reply_text(
+                    "Abhi kuch baj nahi raha. Pehle /play karo, phir "
+                    "/playlist save <naam> se ab-wala + queue save hoga."
+                )
+                return
+            count = library.save_playlist(user.id, rest, tracks)
+            await message.reply_text(
+                f"💾 Playlist <b>{html.escape(rest)}</b> save ho gayi ({count} gaane).",
+                parse_mode=ParseMode.HTML,
+            )
+        elif sub == "add":
+            if "|" in rest:
+                name, _, song = rest.partition("|")
+                name, song = name.strip(), song.strip()
+            else:
+                parts = rest.split(maxsplit=1)
+                name = parts[0] if parts else ""
+                song = parts[1] if len(parts) > 1 else ""
+            if not name or not song:
+                await message.reply_text(
+                    "Example: /playlist add gym | Kesariya Arijit Singh"
+                )
+                return
+            track = await asyncio.to_thread(youtube.resolve, song, user.first_name or "")
+            count = library.add_to_playlist(user.id, name, track)
+            await message.reply_text(
+                f"➕ <b>{html.escape(track.title)}</b> playlist "
+                f"<b>{html.escape(name)}</b> mein jud gaya (kul {count}).",
+                parse_mode=ParseMode.HTML,
+            )
+        elif sub in ("show", "view"):
+            playlist = library.get_playlist(user.id, rest)
+            if not playlist:
+                await message.reply_text(f"Playlist “{rest}” nahi mili. /playlist list dekho.")
+                return
+            lines = [f"🎧 <b>{html.escape(playlist.name)}</b> ({len(playlist.tracks)} gaane)", ""]
+            lines += [
+                f"{i}. {html.escape(t.title)} ({format_duration(t.duration)})"
+                for i, t in enumerate(playlist.tracks[:20], 1)
+            ]
+            if len(playlist.tracks) > 20:
+                lines.append(f"…aur {len(playlist.tracks) - 20} gaane")
+            await message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
+        elif sub in ("load", "play"):
+            if message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+                await message.reply_text(
+                    "Playlist group voice chat mein bajti hai — group mein "
+                    "/playlist load <naam> karo."
+                )
+                return
+            playlist = library.get_playlist(user.id, rest)
+            if not playlist:
+                await message.reply_text(f"Playlist “{rest}” nahi mili. /playlist list dekho.")
+                return
+            status = await message.reply_text("🎧 Playlist la raha hoon…")
+            try:
+                count = await _play_saved(message, user, playlist.tracks)
+            except (TrackError, PlayerError) as exc:
+                await status.edit_text(f"⚠️ {exc}")
+                return
+            await status.edit_text(
+                f"🎧 Playlist <b>{html.escape(playlist.name)}</b> ke "
+                f"<b>{count}</b> gaane queue mein lag gaye.",
+                parse_mode=ParseMode.HTML,
+            )
+        elif sub in ("delete", "del", "remove"):
+            if library.delete_playlist(user.id, rest):
+                await message.reply_text(f"🗑️ Playlist “{rest}” delete ho gayi.")
+            else:
+                await message.reply_text(f"Playlist “{rest}” nahi mili.")
+        else:
+            await message.reply_text(PLAYLIST_HELP, parse_mode=ParseMode.HTML)
+    except (LibraryError, TrackError) as exc:
+        await message.reply_text(f"⚠️ {exc}")
+
+
+async def fav_handler(_: Client, message: Message) -> None:
+    user = message.from_user
+    if not user:
+        return
+    args = message.command[1:]
+    sub = args[0].lower() if args else "list"
+    rest = " ".join(args[1:]).strip()
+    chat_id = message.chat.id
+    try:
+        if sub in ("list", "ls"):
+            favourites = library.favourites(user.id)
+            if not favourites:
+                await message.reply_text(
+                    "❤️ Favourites khaali hain. Gaana bajte waqt ❤️ button dabao, "
+                    "ya /fav add <song> karo."
+                )
+                return
+            lines = ["❤️ <b>Tumhare Favourites</b>", ""]
+            lines += [
+                f"{i}. {html.escape(t.title)} ({format_duration(t.duration)})"
+                for i, t in enumerate(favourites[:20], 1)
+            ]
+            lines.append("\n▶️ button se group mein bajao")
+            await message.reply_text(
+                "\n".join(lines),
+                parse_mode=ParseMode.HTML,
+                reply_markup=favourites_keyboard(len(favourites)),
+            )
+        elif sub == "add":
+            if rest:
+                track = await asyncio.to_thread(
+                    youtube.resolve, rest, user.first_name or ""
+                )
+            else:
+                current = player.current.get(chat_id)
+                if not current:
+                    await message.reply_text(
+                        "Kuch baj nahi raha. /fav add <song> likho ya gaana "
+                        "bajte waqt sirf /fav add karo."
+                    )
+                    return
+                track = current
+            added = library.add_favourite(user.id, track)
+            await message.reply_text(
+                f"❤️ <b>{html.escape(track.title)}</b> favourites mein "
+                + ("add ho gaya." if added else "pehle se hai."),
+                parse_mode=ParseMode.HTML,
+            )
+        elif sub == "play":
+            if message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+                await message.reply_text("Favourites group voice chat mein bajte hain.")
+                return
+            favourites = library.favourites(user.id)
+            if not favourites:
+                await message.reply_text("❤️ Favourites khaali hain.")
+                return
+            if rest.isdigit():
+                index = int(rest)
+                if not 1 <= index <= len(favourites):
+                    await message.reply_text(f"Us number par koi gaana nahi (1-{len(favourites)}).")
+                    return
+                favourites = [favourites[index - 1]]
+            status = await message.reply_text("❤️ Favourites la raha hoon…")
+            try:
+                count = await _play_saved(message, user, favourites)
+            except (TrackError, PlayerError) as exc:
+                await status.edit_text(f"⚠️ {exc}")
+                return
+            await status.edit_text(f"❤️ <b>{count}</b> favourite gaane queue mein lag gaye.",
+                                   parse_mode=ParseMode.HTML)
+        elif sub in ("remove", "del", "delete"):
+            if not rest.isdigit():
+                await message.reply_text("Example: /fav remove 2")
+                return
+            removed = library.remove_favourite(user.id, int(rest))
+            await message.reply_text(
+                f"🗑️ Favourites se hataya: {removed.title}"
+                if removed
+                else "Us number par koi gaana nahi hai."
+            )
+        elif sub == "clear":
+            count = library.clear_favourites(user.id)
+            await message.reply_text(f"🧹 Favourites saaf — {count} gaane hataye.")
+        else:
+            await message.reply_text(
+                "❤️ <b>Favourites</b>\n"
+                "<code>/fav</code> list • <code>/fav add [song]</code> • "
+                "<code>/fav play [number]</code>\n"
+                "<code>/fav remove &lt;number&gt;</code> • <code>/fav clear</code>",
+                parse_mode=ParseMode.HTML,
+            )
+    except (LibraryError, TrackError) as exc:
+        await message.reply_text(f"⚠️ {exc}")
+
+
+async def effect_handler(_: Client, message: Message) -> None:
+    chat_id = message.chat.id
+    args = message.command[1:]
+    if not args:
+        await message.reply_text(
+            f"🎚️ <b>Effect</b> — abhi {effect_label(player.effect[chat_id])} "
+            f"• speed {player.speed[chat_id]:g}x\nAdmin button se badle 👇",
+            parse_mode=ParseMode.HTML,
+            reply_markup=effect_keyboard(player.effect[chat_id]),
+        )
+        return
+    if not await is_admin(message):
+        await message.reply_text("⛔ Effect sirf group admins badal sakte hain.")
+        return
+    effect = normalize_effect(args[0])
+    if effect is None:
+        await message.reply_text(
+            "Ye effect nahi hai. Options: " + ", ".join(PRESETS)
+        )
+        return
+    player.effect[chat_id] = effect
+    try:
+        restarted = await player.apply_audio_settings(chat_id)
+    except (PlayerError, TrackError) as exc:
+        await message.reply_text(f"⚠️ {exc}")
+        return
+    await message.reply_text(
+        f"🎚️ Effect <b>{effect_label(effect)}</b> set ho gaya."
+        + (" Gaana shuru se naye effect ke saath chal raha hai." if restarted
+           else " Agle gaane se lagega."),
+        parse_mode=ParseMode.HTML,
+    )
+
+
+async def speed_handler(_: Client, message: Message) -> None:
+    chat_id = message.chat.id
+    args = message.command[1:]
+    if not args:
+        await message.reply_text(
+            f"⏩ <b>Speed</b> — abhi {player.speed[chat_id]:g}x\n"
+            "Admin button se badle, ya <code>/speed 1.25</code> likhe 👇",
+            parse_mode=ParseMode.HTML,
+            reply_markup=speed_keyboard(player.speed[chat_id]),
+        )
+        return
+    if not await is_admin(message):
+        await message.reply_text("⛔ Speed sirf group admins badal sakte hain.")
+        return
+    speed = parse_speed(args[0])
+    if speed is None:
+        await message.reply_text("Speed 0.5 se 2.0 ke beech do. Example: /speed 1.25")
+        return
+    player.speed[chat_id] = speed
+    try:
+        restarted = await player.apply_audio_settings(chat_id)
+    except (PlayerError, TrackError) as exc:
+        await message.reply_text(f"⚠️ {exc}")
+        return
+    await message.reply_text(
+        f"⏩ Speed <b>{speed:g}x</b> set ho gayi."
+        + (" Gaana shuru se chal raha hai." if restarted else " Agle gaane se lagegi."),
+        parse_mode=ParseMode.HTML,
+    )
+
+
+async def radio_handler(_: Client, message: Message) -> None:
+    args = message.command[1:]
+    if not args:
+        await message.reply_text(
+            f"📻 <b>Radio / Mood</b> — station chuno, "
+            f"{STATION_TRACKS} gaane queue mein lagenge 👇",
+            parse_mode=ParseMode.HTML,
+            reply_markup=radio_keyboard(),
+        )
+        return
+    station = get_station(args[0])
+    if station is None:
+        await message.reply_text(
+            "Ye station nahi hai. /radio likh kar saare stations dekho."
+        )
+        return
+    _, label, _query = station
+    status = await message.reply_text(f"📻 {label} station la raha hoon…")
+    try:
+        count = await _play_station(message, message.from_user, station)
+    except (TrackError, PlayerError) as exc:
+        await status.edit_text(f"⚠️ {exc}")
+        return
+    await status.edit_text(
+        f"📻 <b>{label}</b> station ke <b>{count}</b> gaane queue mein lag gaye. "
+        "Band karne ke liye /stop.",
+        parse_mode=ParseMode.HTML,
+    )
+
+
+async def top_handler(_: Client, message: Message) -> None:
+    users = player.rankings.top_users(10)
+    tracks = player.rankings.top_tracks(10)
+    if not users and not tracks:
+        await message.reply_text(
+            "🏆 Abhi rankings khaali hain — pehle kuch gaane bajao! "
+            "(Rankings bot restart par reset ho jati hain.)"
+        )
+        return
+    medals = ["🥇", "🥈", "🥉"]
+    lines = ["🏆 <b>Top Listeners</b> (sabse zyada gaane mangane wale)", ""]
+    lines += [
+        f"{medals[i] if i < 3 else f'{i + 1}.'} {html.escape(name)} — {count} gaane"
+        for i, (name, count) in enumerate(users)
+    ]
+    if tracks:
+        lines += ["", "🎵 <b>Top Gaane</b>", ""]
+        lines += [
+            f"{i}. {html.escape(title)} — {count} baar"
+            for i, (title, count) in enumerate(tracks, 1)
+        ]
     await message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
+
+
+async def upvote_handler(_: Client, message: Message) -> None:
+    args = message.command[1:]
+    if not args or not args[0].isdigit():
+        await message.reply_text(
+            "Example: /upvote 2 — queue ke dusre gaane ko vote do, "
+            "zyada vote wala gaana pehle bajega. /queue se number dekho."
+        )
+        return
+    user_id = message.from_user.id if message.from_user else 0
+    status, track, votes, position = player.upvote(
+        message.chat.id, int(args[0]), user_id
+    )
+    if status == "missing":
+        await message.reply_text("Us number par queue mein koi gaana nahi hai.")
+    elif status == "own":
+        await message.reply_text("😄 Apne hi gaane ko upvote nahi kar sakte — fair DJ rule!")
+    elif status == "duplicate":
+        await message.reply_text(f"⬆️ Tum pehle hi vote de chuke ho ({votes} vote).")
+    else:
+        await message.reply_text(
+            f"⬆️ Vote mil gaya! <b>{html.escape(track.title if track else '')}</b> "
+            f"ab queue mein <b>#{position}</b> par hai ({votes} vote).",
+            parse_mode=ParseMode.HTML,
+        )
+
+
+async def sleep_handler(_: Client, message: Message) -> None:
+    chat_id = message.chat.id
+    args = message.command[1:]
+    if not args:
+        remaining = player.sleep_remaining(chat_id)
+        await message.reply_text(
+            f"😴 <b>Sleep timer</b> — ~{max(1, round(remaining / 60))} minute baaki"
+            if remaining
+            else "😴 <b>Sleep timer</b> — off hai. Admin chune 👇",
+            parse_mode=ParseMode.HTML,
+            reply_markup=sleep_keyboard(),
+        )
+        return
+    if not await is_admin(message):
+        await message.reply_text("⛔ Sleep timer sirf group admins set kar sakte hain.")
+        return
+    if args[0].lower() in ("off", "cancel", "stop"):
+        cancelled = player.cancel_sleep_timer(chat_id)
+        await message.reply_text(
+            "😴 Sleep timer band kar diya." if cancelled else "Sleep timer tha hi nahi."
+        )
+        return
+    if not args[0].isdigit() or not 1 <= int(args[0]) <= 720:
+        await message.reply_text("Minutes 1 se 720 ke beech do. Example: /sleep 30")
+        return
+    minutes = int(args[0])
+    player.set_sleep_timer(chat_id, minutes * 60)
+    await message.reply_text(
+        f"😴 Sleep timer set — <b>{minutes} minute</b> baad gaana band ho jayega.",
+        parse_mode=ParseMode.HTML,
+    )
+
+
+async def channelplay_handler(_: Client, message: Message) -> None:
+    await message.reply_text(
+        "📢 <b>Channel Play — note</b>\n\n"
+        "Ye bot <b>group voice chat</b> ke liye bana hai. Telegram channel "
+        "mein members command nahi bhej sakte, isliye channel ke live "
+        "stream mein seedha /play supported nahi hai (tested bhi nahi).\n\n"
+        "<b>Kaam ka tareeka:</b> channel se linked <b>discussion group</b> "
+        "mein bot + assistant add karo, wahan voice chat start karke /play "
+        "karo — channel ke members wahi sun sakte hain.\n\n"
+        "Assistant account ko kisi channel ka admin bana kar experiment "
+        "mat karo bina samjhe — session string us account ka poora login hai.",
+        parse_mode=ParseMode.HTML,
+    )
+
+
+async def inline_handler(_: Client, query: InlineQuery) -> None:
+    """Inline search: @bot <song> kisi bhi chat mein.
+
+    Result choose karne par chat mein "/play <video_id>" message jata
+    hai — agar us group mein ye bot hai to gaana baj jata hai.
+    BotFather mein /setinline se inline mode on karna padta hai.
+    """
+    text = (query.query or "").strip()
+    if len(text) < 2:
+        await query.answer(
+            [
+                InlineQueryResultArticle(
+                    title="🎵 Song ka naam likho",
+                    description="Example: @bot Kesariya — group mein choose karne par /play ho jayega",
+                    input_message_content=InputTextMessageContent(
+                        "🎵 Inline search: @bot ke baad song ka naam likho, "
+                        "result choose karo — group mein gaana baj jayega."
+                    ),
+                )
+            ],
+            cache_time=30,
+        )
+        return
+    try:
+        tracks = await asyncio.to_thread(youtube.search_many, text, 5)
+    except TrackError:
+        await query.answer([], cache_time=5)
+        return
+    results = [
+        InlineQueryResultArticle(
+            title=track.title[:80],
+            description=(
+                f"{track.uploader} • {format_duration(track.duration)}"
+                " — group mein bajane ke liye tap karo"
+            ),
+            thumb_url=track.thumbnail or None,
+            input_message_content=InputTextMessageContent(
+                f"/play {track.video_id}"
+            ),
+        )
+        for track in tracks
+        if track.video_id
+    ]
+    await query.answer(results, cache_time=60)
+
+
+async def menu_callback_handler(_: Client, query: CallbackQuery) -> None:
+    """Grouped help + queue refresh — same message edit hota hai."""
+    if not query.data or not query.message:
+        return
+    await query.answer()
+    message = query.message
+    if query.data == "menu:queue":
+        try:
+            await message.edit_text(
+                queue_text(message.chat.id),
+                parse_mode=ParseMode.HTML,
+                reply_markup=queue_keyboard(list(player.queues[message.chat.id])),
+            )
+        except Exception:  # noqa: BLE001 - same content edit par Telegram error deta hai
+            pass
+        return
+    page = query.data.removeprefix("menu:help:")
+    try:
+        await message.edit_text(
+            help_text(page),
+            parse_mode=ParseMode.HTML,
+            reply_markup=help_keyboard(page),
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def effect_callback_handler(_: Client, query: CallbackQuery) -> None:
+    if not query.data or not query.message:
+        return
+    message = query.message
+    chat_id = message.chat.id
+    if query.data.startswith("eff:"):
+        if not await _is_admin_user(message, query.from_user):
+            await query.answer("⛔ Sirf admins effect badal sakte hain.", show_alert=True)
+            return
+        effect = normalize_effect(query.data.removeprefix("eff:"))
+        if effect is None:
+            await query.answer("Ye effect nahi hai.", show_alert=True)
+            return
+        player.effect[chat_id] = effect
+        try:
+            restarted = await player.apply_audio_settings(chat_id)
+        except (PlayerError, TrackError) as exc:
+            await query.answer(f"⚠️ {exc}", show_alert=True)
+            return
+        await query.answer(
+            f"🎚️ {effect_label(effect)}"
+            + (" — gaana shuru se chal raha hai" if restarted else " — agle gaane se")
+        )
+        try:
+            await message.edit_text(
+                f"🎚️ <b>Effect</b> — abhi {effect_label(effect)}"
+                f" • speed {player.speed[chat_id]:g}x\nAdmin button se badle 👇",
+                parse_mode=ParseMode.HTML,
+                reply_markup=effect_keyboard(effect),
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    elif query.data.startswith("spd:"):
+        if not await _is_admin_user(message, query.from_user):
+            await query.answer("⛔ Sirf admins speed badal sakte hain.", show_alert=True)
+            return
+        speed = parse_speed(query.data.removeprefix("spd:"))
+        if speed is None:
+            await query.answer("Speed galat hai.", show_alert=True)
+            return
+        player.speed[chat_id] = speed
+        try:
+            restarted = await player.apply_audio_settings(chat_id)
+        except (PlayerError, TrackError) as exc:
+            await query.answer(f"⚠️ {exc}", show_alert=True)
+            return
+        await query.answer(
+            f"⏩ Speed {speed:g}x"
+            + (" — gaana shuru se chal raha hai" if restarted else " — agle gaane se")
+        )
+        try:
+            await message.edit_text(
+                f"⏩ <b>Speed</b> — abhi {speed:g}x\nAdmin button se badle 👇",
+                parse_mode=ParseMode.HTML,
+                reply_markup=speed_keyboard(speed),
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+
+async def radio_callback_handler(_: Client, query: CallbackQuery) -> None:
+    if not query.data or not query.message:
+        return
+    station = get_station(query.data.removeprefix("radio:"))
+    if station is None:
+        await query.answer("Ye station nahi hai.", show_alert=True)
+        return
+    message = query.message
+    _, label, _query = station
+    await query.answer(f"📻 {label} la raha hoon…")
+    try:
+        count = await _play_station(message, query.from_user, station)
+    except (TrackError, PlayerError) as exc:
+        await query.answer(f"⚠️ {exc}", show_alert=True)
+        return
+    try:
+        await message.edit_text(
+            f"📻 <b>{label}</b> ke <b>{count}</b> gaane queue mein lag gaye. "
+            "Band karne ke liye /stop.\nDusra station chuno 👇",
+            parse_mode=ParseMode.HTML,
+            reply_markup=radio_keyboard(),
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def sleep_callback_handler(_: Client, query: CallbackQuery) -> None:
+    if not query.data or not query.message:
+        return
+    message = query.message
+    if not await _is_admin_user(message, query.from_user):
+        await query.answer("⛔ Sirf admins sleep timer set kar sakte hain.", show_alert=True)
+        return
+    choice = query.data.removeprefix("sleep:")
+    if choice == "off":
+        player.cancel_sleep_timer(message.chat.id)
+        text = "😴 <b>Sleep timer</b> — off hai. Admin chune 👇"
+        await query.answer("😴 Sleep timer off")
+    elif choice.isdigit() and 1 <= int(choice) <= 720:
+        player.set_sleep_timer(message.chat.id, int(choice) * 60)
+        text = f"😴 <b>Sleep timer</b> — {choice} minute baad band hoga 👇"
+        await query.answer(f"😴 {choice} minute ka timer set")
+    else:
+        await query.answer("Galat choice.", show_alert=True)
+        return
+    try:
+        await message.edit_text(
+            text, parse_mode=ParseMode.HTML, reply_markup=sleep_keyboard()
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def upvote_callback_handler(_: Client, query: CallbackQuery) -> None:
+    if not query.data or not query.message:
+        return
+    message = query.message
+    raw = query.data.removeprefix("up:")
+    if not raw.isdigit():
+        await query.answer()
+        return
+    status, track, votes, position = player.upvote_by_id(
+        message.chat.id, int(raw), query.from_user.id
+    )
+    answers = {
+        "missing": "Ye gaana queue mein nahi raha.",
+        "own": "😄 Apne gaane ko upvote nahi — fair DJ rule!",
+        "duplicate": f"⬆️ Pehle hi vote diya hai ({votes}).",
+    }
+    if status != "ok":
+        await query.answer(answers.get(status, ""), show_alert=True)
+        return
+    await query.answer(f"⬆️ #{position} par aa gaya ({votes} vote)")
+    try:
+        await message.edit_text(
+            queue_text(message.chat.id),
+            parse_mode=ParseMode.HTML,
+            reply_markup=queue_keyboard(list(player.queues[message.chat.id])),
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def library_callback_handler(_: Client, query: CallbackQuery) -> None:
+    """Playlist/favourite ▶️ buttons — owner ki hi list bajti hai."""
+    if not query.data or not query.message:
+        return
+    message = query.message
+    user = query.from_user
+    if message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+        await query.answer(
+            "Group voice chat mein button dabao, yahan nahi bajega.",
+            show_alert=True,
+        )
+        return
+    if query.data.startswith("pl:"):
+        mine = library.list_playlists(user.id)
+        raw = query.data.removeprefix("pl:")
+        if not raw.isdigit() or int(raw) >= len(mine):
+            await query.answer("Playlist nahi mili — /playlist list dobara karo.",
+                               show_alert=True)
+            return
+        playlist = library.get_playlist(user.id, mine[int(raw)][0])
+        if not playlist:
+            await query.answer("Playlist nahi mili.", show_alert=True)
+            return
+        await query.answer(f"🎧 {playlist.name} la raha hoon…")
+        try:
+            count = await _play_saved(message, user, playlist.tracks)
+        except (TrackError, PlayerError) as exc:
+            await query.answer(f"⚠️ {exc}", show_alert=True)
+            return
+        await message.reply_text(
+            f"🎧 <b>{html.escape(playlist.name)}</b> ke <b>{count}</b> gaane queue mein.",
+            parse_mode=ParseMode.HTML,
+        )
+    elif query.data.startswith("favplay:"):
+        favourites = library.favourites(user.id)
+        choice = query.data.removeprefix("favplay:")
+        if choice.isdigit():
+            index = int(choice)
+            if not 1 <= index <= len(favourites):
+                await query.answer("Us number par gaana nahi hai.", show_alert=True)
+                return
+            favourites = [favourites[index - 1]]
+        if not favourites:
+            await query.answer("❤️ Favourites khaali hain.", show_alert=True)
+            return
+        await query.answer("❤️ Favourites la raha hoon…")
+        try:
+            count = await _play_saved(message, user, favourites)
+        except (TrackError, PlayerError) as exc:
+            await query.answer(f"⚠️ {exc}", show_alert=True)
+            return
+        await message.reply_text(
+            f"❤️ <b>{count}</b> favourite gaane queue mein.", parse_mode=ParseMode.HTML
+        )
 
 
 async def is_admin(message: Message) -> bool:
@@ -736,6 +1561,22 @@ def register_handlers() -> None:
     bot.add_handler(MessageHandler(skip_handler, filters.command("skip") & filters.group))
     bot.add_handler(MessageHandler(stop_handler, filters.command("stop") & filters.group))
     bot.add_handler(MessageHandler(volume_handler, filters.command("volume") & filters.group))
+    bot.add_handler(MessageHandler(playlist_handler, filters.command(["playlist", "playlists"])))
+    bot.add_handler(MessageHandler(fav_handler, filters.command(["fav", "favourite", "favorite", "favourites"])))
+    bot.add_handler(MessageHandler(effect_handler, filters.command(["effect", "effects"]) & filters.group))
+    bot.add_handler(MessageHandler(speed_handler, filters.command("speed") & filters.group))
+    bot.add_handler(MessageHandler(radio_handler, filters.command(["radio", "station"]) & filters.group))
+    bot.add_handler(MessageHandler(top_handler, filters.command(["top", "rankings", "leaderboard"])))
+    bot.add_handler(MessageHandler(upvote_handler, filters.command(["upvote", "vote"]) & filters.group))
+    bot.add_handler(MessageHandler(sleep_handler, filters.command(["sleep", "sleeptimer"]) & filters.group))
+    bot.add_handler(MessageHandler(channelplay_handler, filters.command("channelplay")))
+    bot.add_handler(CallbackQueryHandler(menu_callback_handler, filters.regex(r"^menu:")))
+    bot.add_handler(CallbackQueryHandler(effect_callback_handler, filters.regex(r"^(eff|spd):")))
+    bot.add_handler(CallbackQueryHandler(radio_callback_handler, filters.regex(r"^radio:")))
+    bot.add_handler(CallbackQueryHandler(sleep_callback_handler, filters.regex(r"^sleep:")))
+    bot.add_handler(CallbackQueryHandler(upvote_callback_handler, filters.regex(r"^up:")))
+    bot.add_handler(CallbackQueryHandler(library_callback_handler, filters.regex(r"^(pl|favplay):")))
+    bot.add_handler(InlineQueryHandler(inline_handler))
     calls.on_update(call_filters.stream_end())(stream_end_handler)
 
 

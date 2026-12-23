@@ -14,6 +14,24 @@ Group voice chat mein gaana bajane wala professional music bot.
 - `/lyrics` — gaane ke bol (LRCLIB, free) • `/search` — YouTube results buttons ke saath
 - `/trending` — trending gaane • `/voteskip` — vote se skip (button bhi hai)
 - `/history` — haal mein baje gaane • `/stats` — bot ke aankde
+- 🎧 **Personal playlists:** `/playlist save/load/list/show/delete <naam>`,
+  `/playlist add <naam> | <song>` (max 10 playlists, 50 gaane har ek mein)
+- ❤️ **Favourites:** `/fav add/play/remove/clear` + now-playing par ❤️ button
+- 🎚️ **Audio effects:** `/effect bass|nightcore|slowed|lofi|8d|off` aur
+  `/speed 0.5–2.0` (admin; gaana shuru se naye effect ke saath chalta hai)
+- 📻 **Radio/mood stations:** `/radio lofi|party|romantic|punjabi|workout|…`
+  — mood ke 10 gaane shuffle karke queue mein
+- ⬆️ **Fair DJ queue:** `/upvote <number>` — zyada vote wala gaana pehle,
+  apne gaane ko vote nahi, ek user ek vote
+- 🏆 `/top` — top listeners (sabse zyada gaane mangane wale) + top gaane
+- 😴 `/sleep 30` — sleep timer, time khatam hote hi playback band (admin)
+- 🔎 **Inline search:** kisi bhi chat mein `@botusername song` — result
+  tap karne par group mein `/play` ho jata hai (BotFather `/setinline` on karo)
+- 📢 `/channelplay` — channel play ka note (linked discussion group wala tareeka)
+- ✨ **Clean inline UI:** `/help` grouped categories (Play/Queue/Library/
+  Effects/Radio/Admin), menus button se **usi message mein edit** hote hain,
+  player card par Pause/Skip/Stop/Vote/Fav/Queue/Loop/Effect/Radio/Sleep/
+  Lyrics buttons, queue mein ⬆️ upvote + 🔄 refresh buttons
 - Now-playing card thumbnail photo ke saath aata hai
 - `/queue` — now playing + poori queue
 - 🟢 **Spotify sab kuch:** `/spotify <song>` search with buttons, aur
@@ -47,9 +65,40 @@ Group voice chat mein gaana bajane wala professional music bot.
 | `/seek 1:30` | Gaane mein aage-peeche jao | admin / owner |
 | `/shuffle`, `/remove 3`, `/clearqueue` | Queue badlo | admin / owner |
 | `/autoplay on\|off` | Queue khatam ho to suggestion bajao | admin / owner |
+| `/playlist save/load/list/show/delete <naam>` | Apni playlist banao/bajao | sab (load group mein) |
+| `/playlist add <naam> \| <song>` | Playlist mein gaana jodo | sab |
+| `/fav`, `/fav add [song]`, `/fav play [n]`, `/fav remove <n>`, `/fav clear` | Favourite gaane | sab (play group mein) |
+| `/effect bass\|nightcore\|slowed\|lofi\|8d\|off` | Audio effect preset | admin / owner |
+| `/speed 0.5–2.0` (`/speed off` = normal) | Playback speed | admin / owner |
+| `/radio [station]` | Mood station ke 10 gaane queue mein | sab (group) |
+| `/upvote <number>` | Queue ke gaane ko upar lao | sab (group) |
+| `/top` (`/rankings`, `/leaderboard`) | Top listeners + top gaane | sab |
+| `/sleep <minutes>`, `/sleep off` | Sleep timer | admin / owner |
+| `/channelplay` | Channel mein play ka note | sab |
 
-Now-playing message par Pause / Resume / Skip / Stop / Vote Skip buttons bhi
-hain (Vote Skip sabke liye, baaki admin only).
+Now-playing card par Pause / Resume / Skip / Stop / Vote Skip / ❤️ Fav /
+Queue / Loop / Effect / Radio / Sleep / Lyrics buttons hain (Vote, Fav,
+Queue, Lyrics aur menus sabke liye; controls aur menu choices admin
+only). `/help`, `/effect`, `/speed`, `/radio`, `/sleep`, `/queue` ke
+menus button dabane par usi message mein edit ho jate hain — chat mein
+spam nahi hota.
+
+> **Playlists/favourites/rankings ki sachchai:** default mein ye memory
+> mein rehte hain — bot restart/redeploy par reset ho jayenge (free tier
+> ki disk bhi ephemeral hoti hai). `LIBRARY_FILE` env var mein JSON file
+> ka path do to playlists/favourites us file mein save honge; rankings
+> hamesha memory mein hi rehti hain.
+>
+> **Effects note:** effect/speed sirf audio par lagta hai. `/vplay` video
+> ke saath nightcore/slowed/speed badalne se audio-video sync bigad
+> sakta hai. Effect badalne par gaana shuru se chalta hai (bot elapsed
+> time track nahi karta).
+>
+> **Channel play:** bot group voice chat ke liye hai. Channel mein
+> members command nahi bhej sakte, isliye channel live mein seedha play
+> supported/tested nahi hai — channel se linked discussion group mein
+> voice chat chala kar wahan `/play` karo. `/channelplay` bhi yahi
+> samjhata hai.
 
 ## ⚠️ Do cheezein pehle samajh lo
 
@@ -86,6 +135,9 @@ app banao → `API_ID` aur `API_HASH` copy karo.
 ### 2. Bot banao
 [@BotFather](https://t.me/BotFather) → `/newbot` → token copy karo.
 Phir `/setprivacy` → apna bot → **Disable** (group commands ke liye).
+Inline search ke liye `/setinline` → apna bot → placeholder text (jaise
+`Song ka naam likho…`) set karke inline mode **on** karo, tabhi
+`@botusername song` chalega.
 Chaaho to `/setcommands` → apna bot → ye list paste kar do, taaki Telegram
 command menu mein saare commands dikhein:
 
@@ -112,6 +164,15 @@ shuffle - Queue shuffle (admin)
 remove - Queue se hatao (admin)
 clearqueue - Queue saaf karo (admin)
 autoplay - Autoplay on/off (admin)
+playlist - Apni playlist save/load karo
+fav - Favourite gaane
+effect - Bass/nightcore/lofi/8d effect (admin)
+speed - Speed 0.5-2.0 (admin)
+radio - Mood station bajao
+upvote - Queue ke gaane ko upvote karo
+top - Top listeners aur top gaane
+sleep - Sleep timer (admin)
+channelplay - Channel play note
 ping - Bot check
 help - Help
 ```
@@ -170,6 +231,7 @@ artist top-tracks ke liye free Spotify app chahiye:
 | `MAX_DURATION_SECONDS` | ❌ | Default `1200` (20 min) |
 | `YTDLP_COOKIES_FILE` | ❌ | YouTube block ho to cookies.txt ka path |
 | `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | ❌ | Spotify search/playlist ke liye |
+| `LIBRARY_FILE` | ❌ | Playlists/favourites save karne ki JSON file ka path (bina iske memory mein, restart par reset) |
 
 ## YouTube block ho jaye to
 Logs/messages mein "YouTube ne server ko block kiya" aaye to: dummy Google
@@ -195,6 +257,10 @@ app/
   youtube.py   yt-dlp se song resolve + stream URL
   spotify.py   Spotify search, track/album/playlist/artist
   lyrics.py    LRCLIB se lyrics (free, no API key)
+  library.py   personal playlists, favourites, rankings
+  effects.py   bass/nightcore/slowed/lofi/8d presets + speed (ffmpeg filters)
+  radio.py     radio/mood stations
+  ui.py        grouped help, inline menus, player card buttons
   config.py    environment variables (validation ke saath)
 tests/         unit tests (python -m unittest discover -s tests)
 generate_session.py   assistant session banane ke liye
