@@ -11,6 +11,7 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from .effects import PRESETS
 from .radio import STATIONS
+from .gate import cross_links
 
 # key -> (button label, short body). Home lists the categories.
 HELP_PAGES: dict[str, tuple[str, str]] = {
@@ -93,9 +94,15 @@ def help_keyboard(page: str = "home") -> InlineKeyboardMarkup:
             for key, (label, _) in HELP_PAGES.items()
             if key != "home"
         ]
-        return InlineKeyboardMarkup(_rows(buttons, 3))
+        rows=_rows(buttons, 3)
+        rows.append([InlineKeyboardButton(t, url=u) for t,u in cross_links()])
+        rows.append([InlineKeyboardButton("👑 Owner", url="https://t.me/im_amane"),
+                     InlineKeyboardButton("✖ Cancel", callback_data="gatecancel")])
+        return InlineKeyboardMarkup(rows)
     return InlineKeyboardMarkup(
-        [[InlineKeyboardButton("⬅️ Saari categories", callback_data="menu:help:home")]]
+        [[InlineKeyboardButton("⬅️ Back", callback_data="menu:help:home"),
+          InlineKeyboardButton("✖ Cancel", callback_data="gatecancel")],
+         [InlineKeyboardButton(t, url=u) for t,u in cross_links()]]
     )
 
 

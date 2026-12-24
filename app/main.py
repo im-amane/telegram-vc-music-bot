@@ -27,7 +27,7 @@ from pytgcalls import PyTgCalls, filters as call_filters
 from pytgcalls.types import StreamEnded
 
 from .config import Config
-from .gate import gate_card, gate_next
+from .gate import gate_card, gate_next, special_missing
 from .effects import PRESETS, effect_label, normalize_effect, parse_speed
 from .library import Library, LibraryError
 from .lyrics import LyricsError, fetch_lyrics
@@ -71,13 +71,7 @@ HELP_TEXT = help_text("home")  # grouped menu, app/ui.py
 
 
 async def _gate_ok(client: Client, message: Message) -> bool:
-    uid = message.from_user.id if message.from_user else 0
-    missing = await gate_next(client, uid, config.owner_id)
-    if missing:
-        text, kb = gate_card(missing)
-        await message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
-        return False
-    return True
+    return True  # soft cross-links only, join force nahi
 
 async def gate_callback_handler(client: Client, query: CallbackQuery) -> None:
     if query.data == "gatecancel":
@@ -326,7 +320,14 @@ _download_semaphore = asyncio.Semaphore(1)
 _download_cooldown: dict[int, float] = {}
 
 
-async def download_handler(_: Client, message: Message) -> None:
+async def download_handler(client: Client, message: Message) -> None:
+    uid = message.from_user.id if message.from_user else 0
+    missing = await special_missing(client, uid, "📣", "Announcements",
+                                    "AniWorldAnnouncements", config.owner_id)
+    if missing:
+        text, kb = gate_card(missing)
+        await message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+        return
     """MP3 download karke chat mein bhejo (group ya private dono)."""
     query = " ".join(message.command[1:]).strip()
     if not query:

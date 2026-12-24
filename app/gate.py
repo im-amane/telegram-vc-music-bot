@@ -1,4 +1,4 @@
-"""Ani World cross-join gate: Music entry Anime News, phir 1-1 karke saare 6."""
+"""Ani World soft cross-links: bina force, rotating symbol link buttons."""
 
 CHAIN=[("📰","Anime News","AniWorld_AnimeNews"),
        ("💬","We Are Sword","weare_sword"),
@@ -32,3 +32,21 @@ def gate_card(missing):
         [InlineKeyboardButton("👑 Owner",url="https://t.me/im_amane"),
          InlineKeyboardButton("✖ Cancel",callback_data="gatecancel")]])
     return text,kb
+
+def cross_links(seed=None):
+    """Rotating 2 soft link buttons (label,url), bina force."""
+    import time as _t
+    i=(int(_t.time())//3600 if seed is None else int(seed))%len(CHAIN)
+    return [(f"{CHAIN[(i+j)%len(CHAIN)][0]} {CHAIN[(i+j)%len(CHAIN)][1]}",
+             f"https://t.me/{CHAIN[(i+j)%len(CHAIN)][2]}") for j in range(2)]
+
+async def special_missing(client,user_id,sym,name,uname,owner_id=None):
+    """Ek valuable feature ke liye ek chat gate. Check fail = None (fail-open)."""
+    if owner_id and user_id==owner_id: return None
+    try:
+        m=await client.get_chat_member("@"+uname,user_id)
+        if str(getattr(m.status,"value",m.status)).lower() not in _JOINED:
+            return (sym,name,uname)
+    except Exception:
+        return None
+    return None
