@@ -27,6 +27,7 @@ from pytgcalls import PyTgCalls, filters as call_filters
 from pytgcalls.types import StreamEnded
 
 from .config import Config
+from .gate import gate_card, gate_next
 from .effects import PRESETS, effect_label, normalize_effect, parse_speed
 from .library import Library, LibraryError
 from .lyrics import LyricsError, fetch_lyrics
@@ -69,7 +70,33 @@ assistant_id: int | None = None
 HELP_TEXT = help_text("home")  # grouped menu, app/ui.py
 
 
-async def start_handler(_: Client, message: Message) -> None:
+async def _gate_ok(client: Client, message: Message) -> bool:
+    uid = message.from_user.id if message.from_user else 0
+    missing = await gate_next(client, uid, config.owner_id)
+    if missing:
+        text, kb = gate_card(missing)
+        await message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+        return False
+    return True
+
+async def gate_callback_handler(client: Client, query: CallbackQuery) -> None:
+    if query.data == "gatecancel":
+        await query.answer("✖ Cancelled")
+        await query.message.delete()
+        return
+    missing = await gate_next(client, query.from_user.id, config.owner_id)
+    if missing:
+        await query.answer("Abhi join nahi dikha.", show_alert=True)
+        text, kb = gate_card(missing)
+        await query.message.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+        return
+    await query.answer("✅ Welcome!")
+    await query.message.edit_text(HELP_TEXT, parse_mode=ParseMode.HTML,
+                                  reply_markup=help_keyboard("home"))
+
+async def start_handler(client: Client, message: Message) -> None:
+    if not await _gate_ok(client, message):
+        return
     await message.reply_text(
         HELP_TEXT, parse_mode=ParseMode.HTML, reply_markup=help_keyboard("home")
     )
@@ -121,7 +148,9 @@ async def ensure_assistant_in_chat(message: Message) -> None:
     )
 
 
-async def play_handler(_: Client, message: Message) -> None:
+async def play_handler(client: Client, message: Message) -> None:
+    if not await _gate_ok(client, message):
+        return
     query = " ".join(message.command[1:]).strip()
     if not query:
         await message.reply_text("Song ka naam bhi likho.\nExample: /play Kesariya")
@@ -1534,6 +1563,7 @@ async def health_server() -> web.AppRunner:
 
 def register_handlers() -> None:
     bot.add_handler(MessageHandler(start_handler, filters.command(["start", "help"])))
+    bot.add_handler(CallbackQueryHandler(gate_callback_handler, filters.regex(r"^gate(check|cancel)$")))
     bot.add_handler(MessageHandler(ping_handler, filters.command("ping")))
     bot.add_handler(MessageHandler(play_handler, filters.command("play") & filters.group))
     bot.add_handler(MessageHandler(play_private_handler, filters.command("play") & filters.private))
